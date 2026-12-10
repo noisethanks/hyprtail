@@ -71,7 +71,19 @@ pkgs.testers.runNixOSTest {
   nodes.machine =
     { pkgs, ... }:
     {
-      environment.systemPackages = [ hyprtester ];
+      # kitty: the window the per-app suppression step opens (hyprtail_smoke.cpp).
+      environment.systemPackages = [
+        hyprtester
+        pkgs.kitty
+      ];
+
+      # Same kitty settings as Hyprland's own VM test (nix/tests/default.nix).
+      environment.etc."kitty/kitty.conf".text = ''
+        confirm_os_window_close 0
+        remember_window_size no
+        initial_window_width  640
+        initial_window_height 400
+      '';
 
       # Enabled by default for some reason
       services.speechd.enable = false;
@@ -81,6 +93,7 @@ pkgs.testers.runNixOSTest {
         "HYPRLAND_TRACE" = "1";
         "XDG_RUNTIME_DIR" = "/tmp";
         "XDG_CACHE_HOME" = "/tmp";
+        "KITTY_CONFIG_DIRECTORY" = "/etc/kitty";
         # Read by hyprtail_smoke.cpp: the plugin to test, and a scratch state
         # directory (errors.log and the crash-guard marker go there).
         "HYPRTAIL_SO" = "${hyprtail}/lib/libhyprtail.so";

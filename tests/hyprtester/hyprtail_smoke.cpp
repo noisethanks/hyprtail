@@ -32,15 +32,18 @@
 // path.
 
 #include "tests.hpp"
+#include "../shared.hpp"
 #include "../../shared.hpp"
 #include "../../hyprctlCompat.hpp"
 
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -74,8 +77,56 @@ namespace {
         return v ? v : "";
     }
 
+    // Hyprland's pid: line 1 of the newest instance's lock file under
+    // $XDG_RUNTIME_DIR/hypr (Compositor.cpp:766-770). 0 if not found.
+    pid_t hyprlandPid() {
+        std::filesystem::path newest;
+        std::error_code       ec;
+        for (const auto& dir : std::filesystem::directory_iterator(std::filesystem::path{env("XDG_RUNTIME_DIR")} / "hypr", ec)) {
+            if (std::filesystem::exists(dir.path() / "hyprland.lock") &&
+                (newest.empty() || std::filesystem::last_write_time(dir.path(), ec) > std::filesystem::last_write_time(newest, ec)))
+                newest = dir.path();
+        }
+        if (newest.empty())
+            return 0;
+        std::ifstream in(newest / "hyprland.lock");
+        pid_t         pid = 0;
+        in >> pid;
+        return pid;
+    }
+
+    // When IPC stops answering: every Hyprland thread's backtrace, once per
+    // run, into $XDG_STATE_HOME/hang-backtrace.txt (make smoke keeps the
+    // state dir on failure). gdb can attach because make smoke preloads
+    // tests/hyprtester/ptracer.c into Hyprland: under Yama ptrace_scope 1
+    // only an ancestor could otherwise, and Hyprland is hyprtester's sibling
+    // from here. Without gdb (the CI VM) the file says why it is empty.
+    void captureBacktrace(const std::string& why) {
+        static bool captured = false;
+        if (captured)
+            return;
+        captured        = true;
+        const auto path = std::filesystem::path{env("XDG_STATE_HOME")} / "hang-backtrace.txt";
+        const auto pid  = hyprlandPid();
+        {
+            std::ofstream out(path, std::ios::trunc);
+            out << "IPC timed out: " << why << "\nHyprland pid: " << pid << "\n\n";
+        }
+        if (pid > 0)
+            std::system(std::format("gdb -batch -p {} -ex 'info threads' -ex 'thread apply all bt' >> '{}' 2>&1", pid, path.string()).c_str());
+        std::cout << "hang backtrace written to " << path.string() << "\n";
+    }
+
+    // getFromSocket, capturing a backtrace if Hyprland doesn't answer.
+    std::string ipc(const std::string& cmd) {
+        auto reply = getFromSocket(cmd);
+        if (reply.empty())
+            captureBacktrace(cmd);
+        return reply;
+    }
+
     bool alive() {
-        return !getFromSocket("/version").empty();
+        return !ipc("/version").empty();
     }
 
     // Poll until pred holds, up to timeoutMs.
@@ -243,6 +294,63 @@ namespace {
         if (!waitFor([&] { return statusHas(needle); }, 3000))                                                                                                                     \
             FAIL_TEST("{}: `hyprctl hyprtail` never showed \"{}\":\n{}", step, needle, status());                                                                                  \
         LOG_OK("status shows {}: {}", needle, step);                                                                                                                               \
+    } while (0)
+
+// Crash-loop guard round. Needs hyprtail loaded from `so`, and leaves it
+// loaded. A marker for this exact build+Hyprland pair, naming a dead pid,
+// refuses the next load; deleting the marker lets it through again. The
+// loaded plugin's own marker already has the right rev/hyprland lines: read
+// those back instead of deriving the expected values, and only tamper with
+// the pid. IPC goes through ipc(), so a hang leaves a backtrace.
+#define HYPRTAIL_CRASH_GUARD_ROUND(so, round)                                                                                                                                      \
+    do {                                                                                                                                                                           \
+        const auto  MARKER_PATH = std::filesystem::path{env("XDG_STATE_HOME")} / "hyprtail" / "crash-guard.marker";                                                                \
+        std::string realMarker;                                                                                                                                                    \
+        {                                                                                                                                                                          \
+            std::ifstream in(MARKER_PATH);                                                                                                                                         \
+            if (!in)                                                                                                                                                               \
+                FAIL_TEST("round {}: no crash-guard marker at {} while hyprtail is loaded", round, MARKER_PATH.string());                                                          \
+            std::stringstream ss;                                                                                                                                                  \
+            ss << in.rdbuf();                                                                                                                                                      \
+            realMarker = ss.str();                                                                                                                                                 \
+        }                                                                                                                                                                          \
+                                                                                                                                                                                   \
+        /* Unload cleanly: teardown() removes the marker, as a normal unload does. It is replanted by hand below. */                                                               \
+        OK(ipc("/plugin unload " + (so)));                                                                                                                                         \
+        HYPRTAIL_ALIVE(std::format("round {}: unload before the crash-guard scenario", round));                                                                                    \
+        ASSERT_NOT_CONTAINS(ipc("/plugin list"), LISTED);                                                                                                                          \
+                                                                                                                                                                                   \
+        /* A pid guaranteed dead: fork, exit immediately, reap it. */                                                                                                              \
+        const pid_t deadChild = fork();                                                                                                                                            \
+        if (deadChild == 0)                                                                                                                                                        \
+            _exit(0);                                                                                                                                                              \
+        if (deadChild < 0)                                                                                                                                                         \
+            FAIL_TEST("round {}: fork() failed setting up the crash-guard scenario", round);                                                                                       \
+        int waitStatus = 0;                                                                                                                                                        \
+        waitpid(deadChild, &waitStatus, 0);                                                                                                                                        \
+                                                                                                                                                                                   \
+        std::istringstream inLines(realMarker);                                                                                                                                    \
+        std::ostringstream tampered;                                                                                                                                               \
+        std::string        line;                                                                                                                                                   \
+        while (std::getline(inLines, line))                                                                                                                                        \
+            tampered << (line.starts_with("pid=") ? std::format("pid={}", deadChild) : line) << "\n";                                                                              \
+        {                                                                                                                                                                          \
+            std::ofstream out(MARKER_PATH, std::ios::trunc);                                                                                                                       \
+            out << tampered.str();                                                                                                                                                 \
+        }                                                                                                                                                                          \
+                                                                                                                                                                                   \
+        /* Load must be refused: compositor stays alive, hyprtail never appears in the plugin list. */                                                                             \
+        NOK(ipc("/plugin load " + (so)));                                                                                                                                          \
+        HYPRTAIL_ALIVE(std::format("round {}: crash-guard refusal", round));                                                                                                       \
+        ASSERT_NOT_CONTAINS(ipc("/plugin list"), LISTED);                                                                                                                          \
+                                                                                                                                                                                   \
+        /* Deleting the marker lets the next load through. */                                                                                                                      \
+        std::filesystem::remove(MARKER_PATH);                                                                                                                                      \
+        OK(ipc("/plugin load " + (so)));                                                                                                                                           \
+        HYPRTAIL_ALIVE(std::format("round {}: load after deleting the crash-guard marker", round));                                                                                \
+        ASSERT_COUNT_STRING(ipc("/plugin list"), LISTED, 1);                                                                                                                       \
+        sleepMs(300);                                                                                                                                                              \
+        HYPRTAIL_NO_ERRORS(std::format("round {}: load after deleting the crash-guard marker", round));                                                                            \
     } while (0)
 
 // No layer or node buffer failed, and errors.log is clean.
@@ -517,6 +625,25 @@ TEST_CASE(hyprtailLifecycle) {
         HYPRTAIL_HEALTHY("spring chain steps");
     }
 
+    // Per-app suppression: smoke.lua's hyprtail:no_trail rule matches this
+    // class. With the pointer over the window (the only one, tiled, so
+    // HYPRTAIL_EXPECT_STATUS's path ends over it) the trail is suppressed by
+    // the app rule; once the window is gone it is not.
+    {
+        const auto windowsBefore = Tests::windowCount();
+        auto       kitty         = Tests::spawnKitty("hyprtail-no-trail");
+        if (!kitty)
+            FAIL_TEST("could not open the hyprtail:no_trail window");
+        HYPRTAIL_EXPECT_STATUS("no_trail window", "suppressed: yes (app rule)");
+        HYPRTAIL_HEALTHY("no_trail window");
+
+        ::kill(kitty->pid(), SIGKILL);
+        if (!waitFor([&] { return Tests::windowCount() == windowsBefore; }, 3000))
+            FAIL_TEST("the hyprtail:no_trail window did not close");
+        HYPRTAIL_EXPECT_STATUS("no_trail window closed", "suppressed: no");
+        HYPRTAIL_HEALTHY("no_trail window closed");
+    }
+
     // 5. Unload (synchronous, HyprCtl.cpp:1840-1849), then pointer motion
     // with the hooks gone.
     OK(getFromSocket("/plugin unload " + so));
@@ -538,71 +665,36 @@ TEST_CASE(hyprtailLifecycle) {
     HYPRTAIL_ALIVE("trail after reload");
     HYPRTAIL_NO_ERRORS("reload");
 
-    // 7. Crash-loop guard: a marker for this exact build+Hyprland
-    // pair, naming a dead pid, refuses the next load; deleting the marker
-    // lets it through again. The plugin is still loaded from step 6, so its
-    // own marker already has the right rev/hyprland lines -- read those back
-    // instead of deriving the expected values ourselves, and only tamper
-    // with the pid.
-    {
-        const auto  markerPath = std::filesystem::path{env("XDG_STATE_HOME")} / "hyprtail" / "crash-guard.marker";
-        std::string realMarker;
-        {
-            std::ifstream in(markerPath);
-            if (!in)
-                FAIL_TEST("no crash-guard marker at {} while hyprtail is loaded", markerPath.string());
-            std::stringstream ss;
-            ss << in.rdbuf();
-            realMarker = ss.str();
-        }
-
-        // Unload cleanly: teardown() removes the marker, same as a normal
-        // unload. We replant it by hand right after.
-        OK(getFromSocket("/plugin unload " + so));
-        HYPRTAIL_ALIVE("unload before the crash-guard scenario");
-        ASSERT_NOT_CONTAINS(getFromSocket("/plugin list"), LISTED);
-
-        // A pid guaranteed dead: fork, exit immediately, reap it.
-        const pid_t deadChild = fork();
-        if (deadChild == 0)
-            _exit(0);
-        if (deadChild < 0)
-            FAIL_TEST("fork() failed setting up the crash-guard scenario");
-        int status = 0;
-        waitpid(deadChild, &status, 0);
-
-        std::istringstream inLines(realMarker);
-        std::ostringstream tampered;
-        std::string        line;
-        while (std::getline(inLines, line)) {
-            if (line.starts_with("pid="))
-                tampered << "pid=" << deadChild << "\n";
-            else
-                tampered << line << "\n";
-        }
-        {
-            std::ofstream out(markerPath, std::ios::trunc);
-            out << tampered.str();
-        }
-
-        // Load must be refused: compositor stays alive, hyprtail never
-        // appears in the plugin list.
-        const auto refused = getFromSocket("/plugin load " + so);
-        NOK(refused);
-        HYPRTAIL_ALIVE("crash-guard refusal");
-        ASSERT_NOT_CONTAINS(getFromSocket("/plugin list"), LISTED);
-
-        // Deleting the marker lets the next load through.
-        std::filesystem::remove(markerPath);
-        OK(getFromSocket("/plugin load " + so));
-        HYPRTAIL_ALIVE("load after deleting the crash-guard marker");
-        ASSERT_COUNT_STRING(getFromSocket("/plugin list"), LISTED, 1);
-        sleepMs(300);
-        HYPRTAIL_NO_ERRORS("load after deleting the crash-guard marker");
-    }
+    // 7. Crash-loop guard (HYPRTAIL_CRASH_GUARD_ROUND). The plugin is still
+    // loaded from step 6.
+    HYPRTAIL_CRASH_GUARD_ROUND(so, 1);
 
     // Leave Hyprland as we found it.
     OK(getFromSocket("/plugin unload " + so));
     HYPRTAIL_ALIVE("final unload");
     ASSERT_NOT_CONTAINS(getFromSocket("/plugin list"), LISTED);
+}
+
+// The crash-guard round alone, SMOKE_REPEAT times (make smoke SMOKE_REPEAT=N
+// runs only this test): for reproducing the intermittent IPC hang after a
+// refused load seen in CI. A hang leaves $XDG_STATE_HOME/hang-backtrace.txt.
+TEST_CASE(hyprtailCrashGuardRepeat) {
+    const auto so = env("HYPRTAIL_SO");
+    if (so.empty() || !std::filesystem::is_regular_file(so))
+        FAIL_TEST("HYPRTAIL_SO must name the plugin to test, got '{}'", so);
+    const int rounds = std::atoi(env("SMOKE_REPEAT").c_str());
+    if (rounds < 1)
+        FAIL_TEST("SMOKE_REPEAT must be a positive count, got '{}'", env("SMOKE_REPEAT"));
+
+    if (const auto problem = copyFixtures(); !problem.empty())
+        FAIL_TEST("fixtures: {}", problem);
+    OK(ipc("/plugin load " + so));
+    HYPRTAIL_ALIVE("load");
+    sleepMs(300);
+
+    for (int round = 1; round <= rounds; ++round)
+        HYPRTAIL_CRASH_GUARD_ROUND(so, round);
+
+    OK(ipc("/plugin unload " + so));
+    HYPRTAIL_ALIVE("final unload");
 }

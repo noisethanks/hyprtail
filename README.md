@@ -88,16 +88,15 @@ its layers' `fade_ms` draws them.
 Override one through `params`, for example
 `params = "source:max_spacing=4"`. See [docs/CONFIG.md](docs/CONFIG.md).
 
-To disable the trail over specific clients, use this window rule:
+To disable the trail over specific clients, use this window rule. The
+supported values are `true` and `false`:
 
 ```
 
-if hl.plugin.hyprtail then
-    hl.window_rule({
-        match = { class = "^(mpv)$" },
-        ["hyprtail:no_trail"] = true,
-    })
-end
+hl.window_rule({
+    match = { class = "^(mpv)$" },
+    ["hyprtail:no_trail"] = true,
+})
 
 ```
 

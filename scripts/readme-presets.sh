@@ -12,7 +12,7 @@
 # Anything hand-written goes outside the markers; the block is replaced whole.
 set -eu
 export LC_ALL=C
-readme=../README.md
+readme=README.md
 start='<!-- presets:start -->'
 end='<!-- presets:end -->'
 

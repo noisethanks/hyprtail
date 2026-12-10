@@ -82,9 +82,10 @@ REV_HEADER := $(OUT)/rev.hpp
 CXXFLAGS   += -I$(OUT)
 
 # Release version, from the VERSION file (also read by flake.nix). main.cpp
-# reports it as the plugin's version.
+# reports it as the plugin's version. It goes into $(REV_HEADER), not a -D
+# flag: compiledb (`make lint`) drops the shell quoting of a string define, so
+# clang-tidy would see a different HYPRTAIL_VERSION than the compiler.
 HYPRTAIL_VERSION := $(strip $(file < VERSION))
-CXXFLAGS         += -DHYPRTAIL_VERSION='"$(HYPRTAIL_VERSION)"'
 
 # DEV value out/ was built with, see its rule.
 BUILD_MODE := $(OUT)/build-mode
@@ -119,7 +120,8 @@ $(REV_HEADER): FORCE
 		if [ "$$rev" != unknown ] && ! git diff --quiet HEAD -- 2>/dev/null; then rev="$$rev-dirty"; fi; \
 	fi; \
 	case "$$rev" in *[!A-Za-z0-9._-]*) echo "error: HYPRTAIL_REV '$$rev' has characters outside [A-Za-z0-9._-]" >&2; exit 1;; esac; \
-	printf '#pragma once\n#define HYPRTAIL_REV "%s"\n' "$$rev" > $@.tmp; \
+	case "$(HYPRTAIL_VERSION)" in ""|*[!A-Za-z0-9._-]*) echo "error: VERSION '$(HYPRTAIL_VERSION)' is empty or has characters outside [A-Za-z0-9._-]" >&2; exit 1;; esac; \
+	printf '#pragma once\n#define HYPRTAIL_REV "%s"\n#define HYPRTAIL_VERSION "%s"\n' "$$rev" "$(HYPRTAIL_VERSION)" > $@.tmp; \
 	if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
 
 # Default mode: fail clearly if pkg-config can't find Hyprland's headers, and
@@ -354,6 +356,11 @@ lint: $(REV_HEADER) | $(HEADER_CHECK)
 HYPRTESTER_DIR := $(HYPRLAND_SRC)/hyprtester
 SMOKE_TEST     := $(HYPRTESTER_DIR)/src/tests/main/hyprtail_smoke.cpp
 SMOKE_CONFIG   := $(HYPRTESTER_DIR)/hyprtail_smoke.lua
+# tests/hyprtester/ptracer.c, preloaded so a hang can be backtraced.
+SMOKE_PTRACER  := $(OUT)/smoke-ptracer.so
+# SMOKE_REPEAT=N runs only the crash-guard round, N times
+# (hyprtailCrashGuardRepeat in hyprtail_smoke.cpp).
+SMOKE_CASE     := $(if $(SMOKE_REPEAT),hyprtailCrashGuardRepeat,hyprtailLifecycle)
 
 smoke:
 	$(MAKE) DEV=1 all
@@ -369,14 +376,15 @@ smoke:
 	tmp=$$(mktemp -d /tmp/hts.XXXXXX) || exit 1; \
 	if [ $${#tmp} -gt 25 ]; then echo "error: runtime dir $$tmp too long for Hyprland's socket paths" >&2; rm -rf "$$tmp"; exit 1; fi; \
 	trap 'rm -f $(SMOKE_TEST) $(SMOKE_CONFIG)' EXIT; \
+	cc -shared -fPIC -O2 -o $(SMOKE_PTRACER) tests/hyprtester/ptracer.c && \
 	cp tests/hyprtester/hyprtail_smoke.cpp $(SMOKE_TEST) && \
 	cat $(HYPRTESTER_DIR)/test.lua tests/hyprtester/smoke.lua > $(SMOKE_CONFIG) && \
 	cmake --build $(HYPRLAND_SRC)/build --target hyprtester -j$$(nproc) || exit 1; \
 	mkdir -p "$$tmp/state" || exit 1; \
 	cd $(HYPRLAND_SRC) && env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
 		WAYLAND_DISPLAY="$$wl" XDG_RUNTIME_DIR="$$tmp" XDG_STATE_HOME="$$tmp/state" XDG_CONFIG_HOME="$$tmp/config" HYPRTAIL_SO="$(CURDIR)/$(OUTPUT)" \
-		HYPRTAIL_FIXTURES="$(CURDIR)/tests/hyprtester/fixtures" \
-		./build/hyprtester/hyprtester -c $(SMOKE_CONFIG) -b ./build/Hyprland -p hyprtester/plugin/hyprtestplugin.so hyprtailLifecycle; \
+		HYPRTAIL_FIXTURES="$(CURDIR)/tests/hyprtester/fixtures" SMOKE_REPEAT="$(SMOKE_REPEAT)" LD_PRELOAD="$(CURDIR)/$(SMOKE_PTRACER)" \
+		./build/hyprtester/hyprtester -c $(SMOKE_CONFIG) -b ./build/Hyprland -p hyprtester/plugin/hyprtestplugin.so $(SMOKE_CASE); \
 	status=$$?; \
 	if [ $$status -eq 0 ]; then rm -rf "$$tmp"; echo "smoke: passed"; \
 	else echo "smoke: FAILED (exit $$status); logs kept in $$tmp" >&2; fi; \

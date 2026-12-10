@@ -50,6 +50,16 @@ hl.config({
     },
 })
 
+-- Per-app suppression: the window the test opens with this class suppresses
+-- the trail while the pointer is over it. Unguarded: hl.plugin.hyprtail is
+-- nil (a plugin's hl.plugin namespace only exists once it registers a Lua
+-- function, ConfigManager.cpp:1176-1192, and hyprtail registers none). Like
+-- the plugin keys, the effect is unknown until the plugin loads.
+hl.window_rule({
+    match = { class = "^(hyprtail-no-trail)$" },
+    ["hyprtail:no_trail"] = true,
+})
+
 -- No Xwayland: the test doesn't need it, and it would claim an X display in
 -- the shared /tmp/.X11-unix.
 hl.config({ xwayland = { enabled = false } })

@@ -27,6 +27,15 @@ constexpr bool hasMembers = requires(const W& w) {
 };
 static_assert(hasMetadata<CWindow> != hasMembers<CWindow>, "CWindow must offer exactly one of metadata() and m_class/m_title");
 
+// HyprlandAPI::addWindowEffect and the two-argument registerEffect came in
+// the same Hyprland change (33cd4563d). The probe must see the API on exactly
+// the checkouts that have the new container signature, or the fallback
+// silently won overload resolution.
+template <typename C>
+constexpr bool registerEffectTyped = requires(C& c, SP<Config::Values::IValue> v) { c.registerEffect(std::string{}, v); };
+static_assert(hyprtail::compat::detail::effects::hasPluginEffects<HANDLE> == registerEffectTyped<Desktop::Rule::CWindowRuleEffectContainer>,
+              "HyprlandAPI::addWindowEffect and the typed registerEffect must come together");
+
 // compat probes the location overload of CLogger::log(). The LOG macro is the
 // other half of the same Hyprland change; if they ever separate, the probe is
 // what to trust and this is the reminder to look.
@@ -164,6 +173,10 @@ namespace {
     [[maybe_unused]] const CHyprColor color = hyprtail::compat::convertedColor(ctx, CHyprColor{});
     [[maybe_unused]] const auto listener = hyprtail::compat::listenRenderStage([](eRenderStage /*stage*/, const PHLMONITOR& /*monitor*/, hyprtail::compat::RenderCtx* /*ctx*/) {});
 
-    [[maybe_unused]] void*      cursor = hooks::cursorDetour<&cursorHandler, s_standInHook>();
-    [[maybe_unused]] void*      mirror = hooks::mirrorDetour<&mirrorHandler, s_standInHook>();
+    const auto                  effect = hyprtail::compat::registerWindowEffect(handle, "x");
+    hyprtail::compat::unregisterWindowEffect(handle, effect);
+    [[maybe_unused]] const std::string effectText = hyprtail::compat::windowEffectString(Desktop::Rule::CWindowRuleApplicator::SCustomPropContainer{});
+
+    [[maybe_unused]] void*             cursor = hooks::cursorDetour<&cursorHandler, s_standInHook>();
+    [[maybe_unused]] void*             mirror = hooks::mirrorDetour<&mirrorHandler, s_standInHook>();
 }

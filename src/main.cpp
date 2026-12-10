@@ -40,7 +40,7 @@
 #include "rev.hpp"
 
 #ifndef HYPRTAIL_VERSION
-#error "HYPRTAIL_VERSION is defined by the Makefile (-DHYPRTAIL_VERSION, from the VERSION file)"
+#error "HYPRTAIL_VERSION is defined in rev.hpp, which the Makefile generates from the VERSION file"
 #endif
 #include "CrashGuard.hpp"
 #include "Diagnostics.hpp"
@@ -184,7 +184,7 @@ static bool windowExcluded(const PHLWINDOW& w) {
     const auto  it    = props.find(s_noTrailEffectIdx);
     if (it == props.end() || !it->second)
         return false;
-    return hyprtail::params::ruleTruthy(it->second->effect);
+    return hyprtail::params::ruleTruthy(hyprtail::compat::windowEffectString(*it->second));
 }
 
 // Whether the pointer is over an excluded window, as of the last pre-render
@@ -993,7 +993,7 @@ static void teardown() noexcept {
             HyprlandAPI::unregisterHyprCtlCommand(s_handle, s_statusCommand);
         s_statusCommand.reset();
         if (s_noTrailEffectIdx != Desktop::Rule::WINDOW_RULE_EFFECT_NONE) {
-            Desktop::Rule::windowEffects()->unregisterEffect(s_noTrailEffectIdx);
+            hyprtail::compat::unregisterWindowEffect(s_handle, s_noTrailEffectIdx);
             s_noTrailEffectIdx = Desktop::Rule::WINDOW_RULE_EFFECT_NONE;
         }
         s_configReloadListener.reset();
@@ -1425,7 +1425,7 @@ static PLUGIN_DESCRIPTION_INFO pluginInit() {
     // Per-app suppression: a dynamic window-rule effect, read back
     // per render, from the window under the pointer, via
     // m_ruleApplicator->m_otherProps (windowExcluded()).
-    s_noTrailEffectIdx = Desktop::Rule::windowEffects()->registerEffect("hyprtail:no_trail");
+    s_noTrailEffectIdx = hyprtail::compat::registerWindowEffect(s_handle, "hyprtail:no_trail");
 
     // Node seeds: per-load random base, hashed with an
     // insertion counter.

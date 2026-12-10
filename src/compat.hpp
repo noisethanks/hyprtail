@@ -36,6 +36,10 @@
 //     (`make check-render-context`): on main the context is reset before
 //     RENDER_POST (Renderer.cpp:1928-1932 and :2442 there), so a monitor read
 //     from it at RENDER_POST is null.
+//   - Dynamic window-rule effects became typed (Hyprland 33cd4563d,
+//     0520a3cb0): registered through HyprlandAPI::addWindowEffect with an
+//     IValue, removed by Hyprland on unload, value read from
+//     SCustomPropContainer::value.parsed instead of ::effect.
 //
 // Also here: compile-time checks that each hooked function still has one of
 // the signatures its detour is written for, and the detours themselves for the
@@ -81,6 +85,22 @@
 #include <render/Context.hpp>
 #define HYPRTAIL_COMPAT_RENDER_CONTEXT 1
 #endif
+
+#include <desktop/rule/windowRule/WindowRuleEffectContainer.hpp>
+#include <desktop/rule/windowRule/WindowRuleApplicator.hpp>
+#include <config/values/types/BoolValue.hpp>
+
+// Stand-in for HyprlandAPI::addWindowEffect, which only exists on main
+// (Hyprland 33cd4563d, PluginAPI.hpp:339 there). A namespace function can't be
+// probed with `requires` on a template parameter, so detail::effects makes
+// this and HyprlandAPI's real one visible to the same unqualified call: the
+// real non-template wins overload resolution when it exists, and the result
+// type says which one was picked. Declared only, never defined or called.
+namespace hyprtail_compat_effect_fallback {
+    struct Missing {};
+    template <typename... A>
+    Missing addWindowEffect(A&&...);
+}
 
 // Named by the main-shaped signatures the hook probes compare against, so it
 // must be declared on the pin too, where it stays incomplete.
@@ -141,6 +161,66 @@ namespace hyprtail::compat {
             return w.metadata().title();
         else
             return w.m_title;
+    }
+
+    // ------------------------------------------------------ window-rule effect
+
+    // On main a dynamic effect is typed (Hyprland 33cd4563d, 0520a3cb0): it
+    // is registered with a Config::Values::IValue, through
+    // HyprlandAPI::addWindowEffect, which records it as the plugin's, and
+    // Hyprland removes it on unload or a failed init (PluginSystem.cpp:161-166
+    // there). The parsed rule value is SCustomPropContainer::value.parsed, an
+    // ILuaConfigValue (RuleWithEffects.hpp:14-17, WindowRuleApplicator.hpp:67-71
+    // there). On the pin the container's registerEffect(name) and
+    // unregisterEffect(idx) are called directly and the value is the
+    // std::string SCustomPropContainer::effect.
+    namespace detail::effects {
+        using namespace ::HyprlandAPI;
+        using namespace ::hyprtail_compat_effect_fallback;
+
+        // Lvalue arguments of exactly the real parameter types, so the real
+        // function and the fallback tie on conversions and the non-template
+        // is preferred.
+        template <typename H>
+        inline constexpr bool hasPluginEffects =
+            !std::is_same_v<decltype(addWindowEffect(std::declval<H&>(), std::declval<const std::string&>(), std::declval<SP<Config::Values::IValue>&>())),
+                            ::hyprtail_compat_effect_fallback::Missing>;
+
+        template <typename H>
+        uint16_t add(H handle, const std::string& name, SP<Config::Values::IValue>& value) {
+            return addWindowEffect(handle, name, value);
+        }
+    }
+
+    // A boolean effect. On main it is typed as a bool, so the rule takes a
+    // Lua boolean or 0/1 (LuaConfigBool.cpp:10-27 there). `name` must outlive
+    // the effect (CBoolValue keeps the pointer): pass a literal.
+    template <typename Value = Config::Values::CBoolValue, typename C = Desktop::Rule::CWindowRuleEffectContainer, typename H = HANDLE>
+    typename C::storageType registerWindowEffect(H handle, const char* name) {
+        if constexpr (detail::effects::hasPluginEffects<H>) {
+            SP<Config::Values::IValue> value = makeShared<Value>(name, "", false);
+            return detail::effects::add(handle, std::string{name}, value);
+        } else
+            return static_cast<C&>(*Desktop::Rule::windowEffects()).registerEffect(std::string{name});
+    }
+
+    // On main Hyprland owns removal: removing it here too would unregister it
+    // twice, so this does nothing there.
+    template <typename C = Desktop::Rule::CWindowRuleEffectContainer, typename H = HANDLE>
+    void unregisterWindowEffect(H, typename C::storageType idx) {
+        if constexpr (!detail::effects::hasPluginEffects<H>)
+            static_cast<C&>(*Desktop::Rule::windowEffects()).unregisterEffect(idx);
+    }
+
+    // An effect's value as text: the string itself on the pin; on main the
+    // parsed value's toString(), which is "1"/"0" for a bool and the text for
+    // a string (LuaConfigBool.cpp:38-40, LuaConfigString.cpp:39-41 there).
+    template <typename P>
+    std::string windowEffectString(const P& prop) {
+        if constexpr (requires { prop.value.parsed; })
+            return prop.value.parsed ? prop.value.parsed->toString() : std::string{};
+        else
+            return prop.effect;
     }
 
     // ---------------------------------------------------------------- hyprctl
