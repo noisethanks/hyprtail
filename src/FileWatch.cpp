@@ -9,8 +9,7 @@
 
 #include <wayland-server-core.h>
 
-#include <Compositor.hpp>
-
+#include "compat.hpp"
 #include "Diagnostics.hpp"
 
 using hyprtail::diag::eSeverity;
@@ -30,7 +29,8 @@ namespace hyprtail {
         shutdown();
         m_onChange = std::move(onChange);
 
-        if (!g_pCompositor || !g_pCompositor->m_wlEventLoop) {
+        auto& comp = hyprtail::compat::compositorMgr();
+        if (!comp || !comp->m_wlEventLoop) {
             diag::report(eSeverity::WARN, "filewatch", "no Wayland event loop; preset and shader files won't hot-reload on save (a Hyprland config reload still reloads them)");
             return false;
         }
@@ -43,7 +43,7 @@ namespace hyprtail {
             return false;
         }
 
-        m_source = wl_event_loop_add_fd(g_pCompositor->m_wlEventLoop, m_fd, WL_EVENT_READABLE, &CFileWatch::onReadable, this);
+        m_source = wl_event_loop_add_fd(comp->m_wlEventLoop, m_fd, WL_EVENT_READABLE, &CFileWatch::onReadable, this);
         if (!m_source) {
             diag::report(eSeverity::WARN, "filewatch", "could not add the inotify fd to the event loop; preset and shader files won't hot-reload on save");
             close(m_fd);

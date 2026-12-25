@@ -42,7 +42,8 @@ namespace hyprtail::status {
     struct SSnapshot {
         std::string rev, builtHash, runningHash, trail, screenshare;
         bool        cursorHook = false, warpHook = false, captureHook = false;
-        uint64_t    renders = 0;
+        bool        cursorHidden = false; // compat::cursorHidden() now: no cursor hook, so the fallback lifecycle runs
+        uint64_t    renders      = 0;
 
         struct {
             std::string           kind  = "pointer"; // the trail's `source`

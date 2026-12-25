@@ -231,7 +231,7 @@ namespace hyprtail {
 
         // Make the new program current through Hyprland's cache before
         // deleting the old one, so the cache never holds a deleted program id.
-        g_pHyprOpenGL->useShader(shader);
+        hyprtail::compat::glMgr()->useShader(shader);
         if (m_shader)
             m_shader->destroy();
 

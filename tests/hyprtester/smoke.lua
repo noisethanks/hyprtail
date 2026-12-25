@@ -11,25 +11,29 @@
 hl.monitor({ output = "HYPRTAIL-TEST", mode = "1280x720@60", position = "20000x0", scale = "1" })
 
 -- Plugin settings the test changes while it runs (the instanced-topology
--- rounds in hyprtail_smoke.cpp): it writes "trail=" and "params=" lines
--- to $XDG_STATE_HOME/hyprtail-smoke-plugin.conf and sends /reload, which
--- runs this file again. No file: the defaults below.
+-- rounds and the hidden-cursor step in hyprtail_smoke.cpp): it writes
+-- "trail=", "params=" and "cursor_timeout=" lines to
+-- $XDG_STATE_HOME/hyprtail-smoke-plugin.conf and sends /reload, which runs
+-- this file again. No file: the defaults below.
 local function plugin_settings()
     local settings = {
         -- A fixture hyprtail_smoke.cpp copies in before the plugin loads
         -- (tests/hyprtester/fixtures): a path layer and an idle layer
         -- (delay 50 ms, duration 200 ms).
         -- trail:fade_ms is FADE_MS in hyprtail_smoke.cpp.
-        trail    = "presets/smoke-path.conf",
-        params   = "trail:fade_ms=500",
+        trail          = "presets/smoke-path.conf",
+        params         = "trail:fade_ms=500",
+        -- cursor:inactive_timeout, in seconds; 0 leaves the cursor visible.
+        cursor_timeout = "0",
     }
 
     local state = os.getenv("XDG_STATE_HOME")
     local file  = state and io.open(state .. "/hyprtail-smoke-plugin.conf", "r")
     if file then
         for line in file:lines() do
-            local key, value = line:match("^(%w+)=(.*)$")
-            if key == "trail" or key == "params" then
+            -- %w has no "_", which cursor_timeout needs.
+            local key, value = line:match("^([%w_]+)=(.*)$")
+            if key == "trail" or key == "params" or key == "cursor_timeout" then
                 settings[key] = value
             end
         end
@@ -47,6 +51,9 @@ hl.config({
             params   = settings.params,
             warp     = "line", -- the test moves by warps; connect them into a ribbon
         },
+    },
+    cursor = {
+        inactive_timeout = tonumber(settings.cursor_timeout) or 0,
     },
 })
 

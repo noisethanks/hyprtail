@@ -96,6 +96,7 @@ namespace hyprtail::status {
                            s.warpHook ? "active" : "unavailable (warps always connect)",
                            s.captureHook ? "active" : "unavailable (screenshare exclude degrades to not drawing on monitors that need a copy)");
         out += std::format("  renders: {}\n", s.renders);
+        out += std::format("  cursor: {}\n", s.cursorHidden ? "hidden" : "shown");
 
         out += std::format("  trail: {}\n", s.trail);
         out += std::format("  screenshare: {}\n", s.screenshare);
@@ -148,7 +149,8 @@ namespace hyprtail::status {
         std::string out = "{";
         out += std::format(R"("rev": "{}", "builtHash": "{}", "runningHash": "{}", "trail": "{}", "screenshare": "{}", )", esc(s.rev), esc(s.builtHash), esc(s.runningHash),
                            esc(s.trail), esc(s.screenshare));
-        out += std::format(R"("hooks": {{"cursor": {}, "warp": {}, "capture": {}}}, "renders": {}, )", b(s.cursorHook), b(s.warpHook), b(s.captureHook), s.renders);
+        out += std::format(R"("hooks": {{"cursor": {}, "warp": {}, "capture": {}}}, "renders": {}, "cursorHidden": {}, )", b(s.cursorHook), b(s.warpHook), b(s.captureHook),
+                           s.renders, b(s.cursorHidden));
         out += std::format(
             R"("source": {{"nodes": {}, "capacity": {}, "generation": {}, "pendingBreak": {}, "warp": "{}", "gpuFailed": {}, "stillMs": {:.1f}, "kind": "{}", "moving": {}, "warpP1": [{:g}, {:g}], "warpP2": [{:g}, {:g}], "warpSpeed": {:g}, "warpMaxMs": {:g}, "warpPending": {}, "minSpacing": {:g}, "maxSpacing": {}, "keepMs": {}, "ceilingDrops": {}}}, )",
             s.source.nodes, s.source.capacity, s.source.generation, b(s.source.pendingBreak), esc(s.source.warpMode), b(s.source.gpuFailed), s.source.stillMs, esc(s.source.kind),

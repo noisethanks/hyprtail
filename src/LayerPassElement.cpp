@@ -300,7 +300,7 @@ void CLayerPassElement::drawLayer(hyprtail::compat::RenderCtx& ctx, const SLayer
     // Through Hyprland's program cache (OpenGL.cpp:2561-2569), not raw
     // glUseProgram. Our uniforms aren't core's eShaderUniform ones, so they
     // are set raw on the program's own locations.
-    g_pHyprOpenGL->useShader(slot.shader());
+    hyprtail::compat::glMgr()->useShader(slot.shader());
 
     const auto proj = hyprtail::globalProjection(ctx, monitor).getMatrix();
     glUniformMatrix3fv(slot.loc("ht_proj"), 1, GL_TRUE, proj.data());
@@ -335,7 +335,7 @@ void CLayerPassElement::drawLayer(hyprtail::compat::RenderCtx& ctx, const SLayer
     // Premultiplied blending through Hyprland's cap-status cache
     // (OpenGL.cpp:981-989). Blend state is whatever the previous element
     // left, so set it explicitly.
-    g_pHyprOpenGL->blend(true);
+    hyprtail::compat::glMgr()->blend(true);
 
     glBindVertexArray(vao);
 

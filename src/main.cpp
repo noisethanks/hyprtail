@@ -22,9 +22,6 @@
 #include <render/Renderer.hpp>
 #include <pointer/PointerManager.hpp>
 #include <pointer/PointerController.hpp>
-#include <managers/input/InputManager.hpp>
-#include <managers/fullscreen/FullscreenController.hpp>
-#include <managers/SessionLockManager.hpp>
 #include <event/EventBus.hpp>
 #include <desktop/state/ViewState.hpp>
 #include <state/MonitorState.hpp>
@@ -139,11 +136,12 @@ static double                                       msSinceEpoch(const Time::ste
 }
 
 static bool sessionLocked() {
-    return g_pSessionLockManager && g_pSessionLockManager->isSessionLocked();
+    auto& mgr = hyprtail::compat::sessionLockMgr();
+    return mgr && mgr->isSessionLocked();
 }
 
 static bool cursorHidden() {
-    return g_pHyprRenderer && !g_pHyprRenderer->shouldRenderCursor();
+    return hyprtail::compat::cursorHidden();
 }
 
 // A pointer constraint (lock or confine) means the client owns the pointer:
@@ -157,7 +155,8 @@ static bool cursorHidden() {
 // 102-110, :131), so a warp from inside one of those is handled as a
 // warp there instead of ignored.
 static bool pointerConstrained() {
-    return g_pInputManager && g_pInputManager->isConstrained();
+    auto& mgr = hyprtail::compat::inputMgr();
+    return mgr && mgr->isConstrained();
 }
 
 // The window under the pointer: the hit test core's pointer-focus path uses
@@ -549,7 +548,7 @@ static void runLifecycleGuarded(RenderCtx& ctx, const PHLMONITOR& pMonitor, std:
 static void onCursorRender(RenderCtx& ctx, const PHLMONITOR& pMonitor, bool screencopy) {
     // Screenshare calls this with fake damage (ScreenshareFrame.cpp:312, :355).
     // Stay out.
-    if (screencopy || !g_pHyprRenderer || !s_trail || !pMonitor || pMonitor->isMirror())
+    if (screencopy || !hyprtail::compat::rendererMgr() || !s_trail || !pMonitor || pMonitor->isMirror())
         return;
     hyprtail::diag::guard("cursor-hook", [&] {
         // Marked handled even if the lifecycle fails below, so the fallback
@@ -682,7 +681,7 @@ static_assert(std::is_same_v<decltype(&hkControllerWarpTo), origControllerWarpTo
 // it can't crop our draw -- only be marginally wider than the tightest
 // per-element region Pass.cpp:193-194 would normally compute.
 static void onMirrorSaved(RenderCtx& ctx) {
-    if (!g_pHyprRenderer || !s_trail)
+    if (!hyprtail::compat::rendererMgr() || !s_trail)
         return;
     const auto pMonitor = hyprtail::compat::renderData(ctx).pMonitor.lock();
     if (!pMonitor)
@@ -707,7 +706,7 @@ static void onMirrorSaved(RenderCtx& ctx) {
 // RENDER_POST whose render never reached RENDER_LAST_MOMENT) skips the stage,
 // so that self-check is neither run nor counted.
 static void onRenderStageInternal(eRenderStage stage, const PHLMONITOR& pMonitor, RenderCtx* ctx) {
-    if ((stage != RENDER_BEGIN && stage != RENDER_LAST_MOMENT && stage != RENDER_POST) || !g_pHyprRenderer || !s_trail)
+    if ((stage != RENDER_BEGIN && stage != RENDER_LAST_MOMENT && stage != RENDER_POST) || !hyprtail::compat::rendererMgr() || !s_trail)
         return;
 
     if (!pMonitor || pMonitor->isMirror())
@@ -750,10 +749,10 @@ static void onRenderStageInternal(eRenderStage stage, const PHLMONITOR& pMonitor
         hyprtail::compat::log(Log::INFO, "render #{} monitor={} via {}", s_frames, pMonitor->m_name, mf.handledSerial == mf.renderSerial ? "cursor hook" : "last-moment fallback");
 
     // Fallback: the cursor hook didn't run for this render, i.e. the cursor is
-    // hidden (Renderer.cpp:2212). Nothing is drawn above us then, so order
-    // doesn't matter (except the DPMS overlay, rare). RENDER_LAST_MOMENT
-    // always has a context on main (Renderer.cpp:2424 there); without one
-    // there is nothing to draw into.
+    // hidden (the pin's Renderer.cpp:2212 skips the cursor on shouldRenderCursor()).
+    // Nothing is drawn above us then, so order doesn't matter (except the DPMS
+    // overlay, rare). RENDER_LAST_MOMENT is emitted with a context on main
+    // (Renderer.cpp:2330 at eb2e20647); without one there is nothing to draw into.
     if (mf.handledSerial != mf.renderSerial && ctx) {
         ++mf.fallbackRuns;
         runLifecycleGuarded(*ctx, pMonitor, "last-moment-lifecycle");
@@ -1027,7 +1026,7 @@ static void teardown() noexcept {
 
         // Remove any queued elements before GPU resources go away so draw()
         // can't run against a deleted VAO/program.
-        if (g_pHyprRenderer)
+        if (hyprtail::compat::rendererMgr())
             hyprtail::compat::removePassElementsOfType("CLayerPassElement");
 
         if (s_trail) {
@@ -1082,9 +1081,7 @@ static void installHooks() {
 // Make a render happen soon, so a pending shader compiles (GL is only
 // current inside a render) and a changed setting shows.
 static void kickRender() {
-    if (!g_pHyprRenderer)
-        return;
-    if (auto m = g_pHyprRenderer->m_mostHzMonitor.lock())
+    if (auto m = hyprtail::compat::mostHzMonitor())
         m->scheduleFrame();
 }
 
@@ -1307,15 +1304,16 @@ static void applyConfig() {
 
 static hyprtail::status::SSnapshot statusSnapshot() {
     hyprtail::status::SSnapshot s;
-    s.rev         = HYPRTAIL_REV;
-    s.builtHash   = __hyprland_api_get_client_hash();
-    s.runningHash = __hyprland_api_get_hash();
-    s.cursorHook  = s_cursorHook != nullptr;
-    s.warpHook    = s_warpHook != nullptr;
-    s.captureHook = s_captureHook != nullptr;
-    s.renders     = s_frames;
-    s.trail       = s_trail ? s_trail->activeTrail.name : "";
-    s.screenshare = s_config.screenshare;
+    s.rev          = HYPRTAIL_REV;
+    s.builtHash    = __hyprland_api_get_client_hash();
+    s.runningHash  = __hyprland_api_get_hash();
+    s.cursorHook   = s_cursorHook != nullptr;
+    s.warpHook     = s_warpHook != nullptr;
+    s.captureHook  = s_captureHook != nullptr;
+    s.renders      = s_frames;
+    s.cursorHidden = cursorHidden();
+    s.trail        = s_trail ? s_trail->activeTrail.name : "";
+    s.screenshare  = s_config.screenshare;
 
     s.suppress.locked      = sessionLocked();
     s.suppress.constrained = pointerConstrained();
@@ -1444,8 +1442,8 @@ static PLUGIN_DESCRIPTION_INFO pluginInit() {
 
     // Stillness timer for quad layers on Hyprland's event loop (main thread),
     // like the file watch.
-    if (g_pCompositor && g_pCompositor->m_wlEventLoop)
-        s_idleTimer = wl_event_loop_add_timer(g_pCompositor->m_wlEventLoop, &onIdleTimer, nullptr);
+    if (auto& comp = hyprtail::compat::compositorMgr(); comp && comp->m_wlEventLoop)
+        s_idleTimer = wl_event_loop_add_timer(comp->m_wlEventLoop, &onIdleTimer, nullptr);
     if (!s_idleTimer)
         hyprtail::diag::report(eSeverity::WARN, "idle-timer", "could not create the idle timer; the idle effect only starts when something else renders");
 
@@ -1461,9 +1459,9 @@ static PLUGIN_DESCRIPTION_INFO pluginInit() {
         const char*                      sig = std::getenv("HYPRLAND_INSTANCE_SIGNATURE");
         if (!hyprtail::crashguard::writeMarker(key, sig ? sig : "unknown", ::getpid()))
             hyprtail::diag::report(eSeverity::WARN, "crash-guard", "could not write the crash-loop marker; a crash before the next clean unload won't be caught");
-        else if (g_pCompositor && g_pCompositor->m_wlEventLoop) {
+        else if (auto& comp = hyprtail::compat::compositorMgr(); comp && comp->m_wlEventLoop) {
             constexpr int CRASH_GUARD_CLEAR_MS = 60000;
-            s_crashGuardTimer                  = wl_event_loop_add_timer(g_pCompositor->m_wlEventLoop, &onCrashGuardTimer, nullptr);
+            s_crashGuardTimer                  = wl_event_loop_add_timer(comp->m_wlEventLoop, &onCrashGuardTimer, nullptr);
             if (s_crashGuardTimer)
                 wl_event_source_timer_update(s_crashGuardTimer, CRASH_GUARD_CLEAR_MS);
         }
@@ -1546,10 +1544,7 @@ static PLUGIN_DESCRIPTION_INFO pluginInit() {
     HyprlandAPI::addNotification(s_handle, std::format("[hyprtail] loaded ({})", HYPRTAIL_REV), CHyprColor{0.2f, 1.0f, 0.2f, 1.0f}, 3000);
 
     // Damage the primary monitor to schedule an immediate first frame.
-    if (g_pHyprRenderer) {
-        if (auto m = g_pHyprRenderer->m_mostHzMonitor.lock())
-            g_pHyprRenderer->damageMonitor(m);
-    }
+    hyprtail::compat::damageMonitor(hyprtail::compat::mostHzMonitor());
 
     return {"hyprtail", "Cursor trail (ribbon, beneath the cursor)", "dev", HYPRTAIL_VERSION "-" HYPRTAIL_REV};
 }
@@ -1563,9 +1558,10 @@ static PLUGIN_DESCRIPTION_INFO pluginInit() {
 // filled from our return value afterwards, :128-131), so it's excluded by
 // handle. Older builds named themselves "hyprtail-stageN".
 static const CPlugin* findOtherInstance(HANDLE self) {
-    if (!g_pPluginSystem)
+    auto& sys = hyprtail::compat::pluginMgr();
+    if (!sys)
         return nullptr;
-    for (const CPlugin* p : g_pPluginSystem->getAllPlugins()) {
+    for (const CPlugin* p : sys->getAllPlugins()) {
         if (!p || p->m_handle == self)
             continue;
         if (p->m_name == "hyprtail" || p->m_name.starts_with("hyprtail-stage"))
@@ -1582,9 +1578,10 @@ static const CPlugin* findOtherInstance(HANDLE self) {
 // The Lua manager's m_registeredPlugins is public (lua/ConfigManager.hpp:131);
 // the legacy one keeps its list private, so there we can't tell and notify.
 static bool loadedFromLuaConfig(HANDLE self) {
-    if (!Config::mgr() || Config::mgr()->type() != Config::CONFIG_LUA || !g_pPluginSystem)
+    auto& sys = hyprtail::compat::pluginMgr();
+    if (!Config::mgr() || Config::mgr()->type() != Config::CONFIG_LUA || !sys)
         return false;
-    const CPlugin* me = g_pPluginSystem->getPluginByHandle(self);
+    const CPlugin* me = sys->getPluginByHandle(self);
     if (!me)
         return false;
     // The type() == CONFIG_LUA check above is what makes this downcast valid

@@ -18,7 +18,7 @@ namespace hyprtail {
       public:
         ~CFileWatch();
 
-        // Registers with g_pCompositor->m_wlEventLoop. False (with a report)
+        // Registers with the compositor's m_wlEventLoop. False (with a report)
         // if inotify or the event loop isn't available; the plugin then just
         // doesn't hot-reload on file edits.
         bool init(std::function<void()> onChange);

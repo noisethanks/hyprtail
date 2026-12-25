@@ -30,6 +30,24 @@
 // tests/unit/unit.cpp), so renaming or retuning shipped presets or shaders can't break this test.
 // One step loads the shipped default, builtin:ink, to cover the embedded
 // path.
+//
+// Settings the test changes at runtime: it writes key=value lines to
+// $XDG_STATE_HOME/hyprtail-smoke-plugin.conf and sends /reload, and
+// smoke.lua's plugin_settings() reads them. That is a Lua pattern, not a
+// regex: %w has no "_", so keys are matched with [%w_]+. Only trail, params
+// and cursor_timeout are taken; any other line is dropped without an error and
+// the default stays, so a new key has to be added there too.
+//
+// IPC warps are not real input (line numbers at the Makefile's HYPRLAND_PIN).
+// moveAlong warps through hl.dsp.cursor.move: it moves the pointer, but does
+// not restart the cursor inactivity timer (m_lastCursorMovement). Pointer
+// motion and button events do (InputManager.cpp:162, 762). The
+// cursor:inactive_timeout check compares against that timer
+// (Renderer.cpp:2930-2931), so warps alone neither keep the cursor shown nor
+// bring a timed-out one back: the mouse.move listener recomputes the
+// condition from the same timer (Renderer.cpp:154-163). A step that depends
+// on idle time calls click() first (a button event from hyprtester's test
+// plugin, hyprtester/plugin/src/main.cpp:359-379), then warps.
 
 #include "tests.hpp"
 #include "../shared.hpp"
@@ -42,8 +60,10 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <cstdint>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -161,9 +181,10 @@ namespace {
         return std::filesystem::path{env("XDG_STATE_HOME")} / "hyprtail-smoke-plugin.conf";
     }
 
-    void writePluginSettings(const std::string& trail, const std::string& params) {
+    // cursorTimeout is cursor:inactive_timeout in seconds ("0": never hide).
+    void writePluginSettings(const std::string& trail, const std::string& params, const std::string& cursorTimeout = "0") {
         std::ofstream out(pluginSettingsFile(), std::ios::trunc);
-        out << "trail=" << trail << "\nparams=" << params << "\n";
+        out << "trail=" << trail << "\nparams=" << params << "\ncursor_timeout=" << cursorTimeout << "\n";
     }
 
     // hyprtail's presets directory in the scratch XDG_CONFIG_HOME
@@ -182,6 +203,19 @@ namespace {
     constexpr const char* FIXTURE_SPRING       = "presets/smoke-spring.conf";
     constexpr const char* FIXTURE_STACK        = "presets/smoke-stack.conf";
     constexpr const char* FIXTURE_SPRING_STACK = "presets/smoke-spring-stack.conf";
+
+    // Middle click on hyprtester's test mouse (hl.plugin.test.click,
+    // hyprtester/plugin/src/main.cpp:359-379). A button event restarts the
+    // cursor inactivity timer (InputManager.cpp:762 at the pin), which warps
+    // don't. Returns "ok" or the first failing reply.
+    std::string click() {
+        for (const int pressed : {1, 0}) {
+            const auto r = getFromSocket(std::format("/eval hl.plugin.test.click(274, {})", pressed));
+            if (r != "ok")
+                return r;
+        }
+        return "ok";
+    }
 
     // Empty on success, else what went wrong.
     std::string copyFixtures() {
@@ -230,6 +264,24 @@ namespace {
                 return true;
         }
         return false;
+    }
+
+    // Sum of "fallbackRuns" over the monitors in `hyprctl -j hyprtail`: renders
+    // where the cursor hook didn't run, so the lifecycle ran from
+    // RENDER_LAST_MOMENT (Status.hpp's SMonitor). nullopt if the JSON has no
+    // such field, so a status format change fails the step.
+    std::optional<uint64_t> fallbackRunsTotal() {
+        const std::string          json = getFromSocket("j/hyprtail");
+        constexpr std::string_view KEY  = "\"fallbackRuns\": ";
+        uint64_t                   sum  = 0;
+        size_t                     seen = 0;
+        for (size_t at = json.find(KEY); at != std::string::npos; at = json.find(KEY, at + 1)) {
+            ++seen;
+            sum += std::strtoull(json.c_str() + at + KEY.size(), nullptr, 10);
+        }
+        if (seen == 0)
+            return std::nullopt;
+        return sum;
     }
 
     std::filesystem::path errorsLog() {
@@ -642,6 +694,54 @@ TEST_CASE(hyprtailLifecycle) {
             FAIL_TEST("the hyprtail:no_trail window did not close");
         HYPRTAIL_EXPECT_STATUS("no_trail window closed", "suppressed: no");
         HYPRTAIL_HEALTHY("no_trail window closed");
+    }
+
+    // Hidden-cursor fallback. cursor:inactive_timeout (smoke.lua's
+    // cursor_timeout, 1 s here) hides the cursor once it has been still that
+    // long (hiddenOnTimeout, Renderer.cpp:2931 at the pin). The cursor hook
+    // doesn't run while it is hidden (the pin's shouldRenderCursor, Renderer.cpp:2976-2978), so the
+    // trail is drawn by the RENDER_LAST_MOMENT fallback and fallbackRuns
+    // counts it. The 3 s fade keeps renders coming after the hide. The status
+    // line "cursor: hidden" (compat::cursorHidden()) is the direct check, and
+    // the counter must rise while it shows.
+    //
+    // Warps (moveAlong) don't restart the inactivity timer: onMouseMoved,
+    // onMouseButton and the like do (InputManager.cpp:162, 762). Without a
+    // click the cursor would already count as idle, and after hiding, a
+    // warp's mouse.move would recompute it as still hidden
+    // (Renderer.cpp:154-163, 2930-2931).
+    {
+        const auto step = std::string{"cursor hidden by timeout"};
+        writePluginSettings(FIXTURE_PATH, "trail:fade_ms=3000", "1");
+        OK(getFromSocket("/reload"));
+        sleepMs(300);
+        HYPRTAIL_ALIVE(step + ": reload");
+        OK(click());
+        // The first warp re-evaluates a cursor hidden before the click.
+        OK(moveAlong(700, 400, 1200, 700, 20));
+        if (!waitFor([&] { return statusHas("cursor: shown"); }, 500))
+            FAIL_TEST("{}: the cursor isn't shown right after motion:\n{}", step, status());
+        sleepMs(1500); // still for past the 1 s timeout, inside the 3 s fade
+        if (!waitFor([&] { return statusHas("cursor: hidden"); }, 1500))
+            FAIL_TEST("{}: `hyprctl hyprtail` never showed \"cursor: hidden\":\n{}", step, status());
+        const auto before = fallbackRunsTotal();
+        if (!before)
+            FAIL_TEST("{}: hyprctl -j hyprtail has no fallbackRuns field", step);
+        sleepMs(300);
+        const auto after = fallbackRunsTotal();
+        if (!after || *after <= *before)
+            FAIL_TEST("{}: fallbackRuns didn't rise while the cursor is hidden ({} -> {})", step, before.value_or(0), after.value_or(0));
+        LOG_OK("fallbackRuns {} -> {} while hidden: {}", *before, *after, step);
+        HYPRTAIL_HEALTHY(step + ": hidden");
+
+        OK(click());
+        OK(moveAlong(1200, 700, 900, 500, 20));
+        if (!waitFor([&] { return statusHas("cursor: shown"); }, 1000))
+            FAIL_TEST("{}: motion didn't show the cursor again:\n{}", step, status());
+        HYPRTAIL_HEALTHY(step + ": shown again");
+
+        HYPRTAIL_CONFIGURE(step + ": restore", FIXTURE_PATH, "trail:fade_ms=500");
+        HYPRTAIL_HEALTHY(step + ": restored");
     }
 
     // 5. Unload (synchronous, HyprCtl.cpp:1840-1849), then pointer motion

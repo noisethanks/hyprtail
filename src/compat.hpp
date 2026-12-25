@@ -14,12 +14,13 @@
 // template parameter, so each wrapper takes the Hyprland type as one.
 //
 // Divergences handled (pin efb5099 vs main e2ad066):
-//   - Log::CLogger::log() takes a location string on main (Logger.hpp:41,45).
+//   - Log::CLogger::log() takes a location string on main (debug/log/Logger.hpp:41-42
+//     and the template at :46, at eb2e20647).
 //     Its 3-argument form with runtime strings still compiles when called the
 //     old way and then prints the format string as the location, so nothing
 //     outside this file may call Log::logger->log() (`make check-log`).
 //   - CHyprOpenGLImpl::bindArrayBuffer() caches the binding on main
-//     (OpenGL.hpp:229); a raw glBindBuffer desyncs it.
+//     (render/OpenGL.hpp:233 at eb2e20647); a raw glBindBuffer desyncs it.
 //   - CWindow::m_class / m_title became metadata().appID() / title().
 //   - Window.hpp moved to desktop/view/window/.
 //   - hyprctl commands: SHyprCtlCommand became IPC::Socket1::SCommand.
@@ -34,17 +35,34 @@
 //     wrappers use the globals. Nothing outside this file names
 //     m_renderData, m_renderPass or IHyprRenderer::context()
 //     (`make check-render-context`): on main the context is reset before
-//     RENDER_POST (Renderer.cpp:1928-1932 and :2442 there), so a monitor read
-//     from it at RENDER_POST is null.
+//     RENDER_POST (finishRender() from CHyprGLRenderer::endRender,
+//     GLRenderer.cpp:148, runs before RENDER_POST at Renderer.cpp:2348 at
+//     eb2e20647), so a monitor read from it at RENDER_POST is null.
 //   - Dynamic window-rule effects became typed (Hyprland 33cd4563d,
 //     0520a3cb0): registered through HyprlandAPI::addWindowEffect with an
 //     IValue, removed by Hyprland on unload, value read from
 //     SCustomPropContainer::value.parsed instead of ::effect.
+//   - Hyprland's g_p* globals became accessors, and some headers moved, in a
+//     batch of commits on main dated Dec 13 2026: eventLoop/ (455749087),
+//     input/ (36ac5198b), sessionLock/ (c812a5c65), fullscreen/ (381d6da8b),
+//     and the accessors Core::compositor (b14fb45c2), Log::logger()
+//     (2d94841ab), Render::renderer() (3113395bc), Render::GL::gl()
+//     (6fdeee862), Plugins::system() (1ecd97a4a). The globals section below
+//     hides both.
+//   - The most-Hz monitor moved from IHyprRenderer::m_mostHzMonitor to
+//     State::monitorState()->mostHzMonitor() on main (MonitorState.hpp:33,
+//     MonitorState.cpp:153-161 at eb2e20647). Both trees have monitorState(),
+//     so mostHzMonitor() detects the method, not the function.
+//   - Damage: the pin and 0.57.2 have IHyprRenderer::damageMonitor(), which
+//     adds a whole-monitor box (Renderer.cpp:2781-2786 at the pin). Main has
+//     the free function Monitor::Damage::monitor() in output/Damage.hpp
+//     (Damage.cpp:95-106 at eb2e20647), with the same box and a debug log.
 //
 // Also here: compile-time checks that each hooked function still has one of
 // the signatures its detour is written for, and the detours themselves for the
 // two hooks whose signature differs (the `hooks` namespace at the end).
 
+#include <cstdint>
 #include <format>
 #include <functional>
 #include <optional>
@@ -65,6 +83,35 @@
 #include <pointer/PointerController.hpp>
 
 #include "PostStageMonitor.hpp"
+
+// Moved on main (see above). This block defines HYPRTAIL_COMPAT_ACCESSORS when
+// eventLoop/ exists, which selects the accessors in the globals section below.
+// Hyprtail's own sources include these headers only through here.
+#if __has_include(<eventLoop/EventLoopManager.hpp>)
+#include <eventLoop/EventLoopManager.hpp>
+#include <input/InputManager.hpp>
+#include <sessionLock/SessionLockManager.hpp>
+#include <pointer/cursor/CursorVisibilityController.hpp>
+#define HYPRTAIL_COMPAT_ACCESSORS 1
+#else
+#include <managers/eventLoop/EventLoopManager.hpp>
+#include <managers/input/InputManager.hpp>
+#include <managers/SessionLockManager.hpp>
+#endif
+// Main's free Monitor::Damage::monitor() (output/Damage.hpp). Absent on the pin
+// and 0.57.2, where damageMonitor() is on the renderer.
+#if __has_include(<output/Damage.hpp>)
+#include <output/Damage.hpp>
+#define HYPRTAIL_HAS_DAMAGE_NS 1
+#endif
+#if __has_include(<fullscreen/FullscreenController.hpp>)
+#include <fullscreen/FullscreenController.hpp>
+#else
+#include <managers/fullscreen/FullscreenController.hpp>
+#endif
+#include <state/MonitorState.hpp>
+#include <Compositor.hpp>
+#include <plugins/PluginSystem.hpp>
 
 #if __has_include(<desktop/view/window/Window.hpp>)
 #include <desktop/view/window/Window.hpp>
@@ -110,6 +157,115 @@ namespace Render {
 
 namespace hyprtail::compat {
 
+    // ---------------------------------------------------------------- globals
+
+    // Hyprland's singletons. The pin has globals (g_pCompositor and so on).
+    // Main has accessors that return the same owning pointer by reference
+    // (Compositor.hpp:113, debug/log/Logger.hpp:75, render/Renderer.hpp:334, render/OpenGL.hpp:389,
+    // InputManager.hpp:337, PluginSystem.hpp:74, SessionLockManager.hpp:97,
+    // EventLoopManager.hpp:123, all at eb2e20647). Plugin code reaches these
+    // only through here, so call sites read the same on both.
+#ifdef HYPRTAIL_COMPAT_ACCESSORS
+    inline auto& eventLoopMgr() {
+        return EventLoop::mgr();
+    }
+    inline auto& compositorMgr() {
+        return Core::compositor();
+    }
+    inline auto& loggerMgr() {
+        return Log::logger();
+    }
+    inline auto& rendererMgr() {
+        return Render::renderer();
+    }
+    inline auto& glMgr() {
+        return Render::GL::gl();
+    }
+    inline auto& inputMgr() {
+        return Input::mgr();
+    }
+    inline auto& pluginMgr() {
+        return Plugins::system();
+    }
+    inline auto& sessionLockMgr() {
+        return SessionLock::mgr();
+    }
+#else
+    inline auto& eventLoopMgr() {
+        return g_pEventLoopManager;
+    }
+    inline auto& compositorMgr() {
+        return g_pCompositor;
+    }
+    inline auto& loggerMgr() {
+        return Log::logger;
+    }
+    inline auto& rendererMgr() {
+        return g_pHyprRenderer;
+    }
+    inline auto& glMgr() {
+        return Render::GL::g_pHyprOpenGL;
+    }
+    inline auto& inputMgr() {
+        return g_pInputManager;
+    }
+    inline auto& pluginMgr() {
+        return g_pPluginSystem;
+    }
+    inline auto& sessionLockMgr() {
+        return g_pSessionLockManager;
+    }
+#endif
+
+    // The monitor frames are scheduled on: the most-Hz monitor. Main keeps it
+    // on the monitor state tracker; the pin and 0.57.2 keep it on the renderer
+    // (Renderer.hpp:111). Both trees have State::monitorState(), so the probe
+    // is for the method. The discarded branch is dependent on T and R, so it
+    // is not checked on a tree that lacks it.
+    template <typename T = State::CMonitorStateTracker, typename R = Render::IHyprRenderer>
+    PHLMONITOR mostHzMonitor() {
+        if constexpr (requires(T& t) { t.mostHzMonitor(); }) {
+            if (!State::monitorState())
+                return nullptr;
+            T& tracker = *State::monitorState();
+            return tracker.mostHzMonitor();
+        } else {
+            if (!rendererMgr())
+                return nullptr;
+            R& renderer = *rendererMgr();
+            return renderer.m_mostHzMonitor.lock();
+        }
+    }
+
+    // Whether Hyprland hides the cursor. False while the state isn't up. The
+    // pin's shouldRenderCursor() is !m_cursorHidden && m_cursorHasSurface
+    // (Renderer.cpp:2976-2978); main's CVisibilityController::shouldRender() is
+    // the same pair (CursorVisibilityController.cpp:206-208).
+    inline bool cursorHidden() {
+#ifdef HYPRTAIL_COMPAT_ACCESSORS
+        return Pointer::Cursor::visibility() && !Pointer::Cursor::visibility()->shouldRender();
+#else
+        return rendererMgr() && !rendererMgr()->shouldRenderCursor();
+#endif
+    }
+
+    // Damages a whole monitor, which schedules its next frame. Main's
+    // Monitor::Damage::monitor() and the pin's IHyprRenderer::damageMonitor()
+    // add the same full box and differ only in a debug log line.
+    template <typename R = Render::IHyprRenderer>
+    void damageMonitor(const PHLMONITOR& m) {
+        if (!m || m->isMirror())
+            return;
+#ifdef HYPRTAIL_HAS_DAMAGE_NS
+        Monitor::Damage::monitor(m);
+#else
+        if (!rendererMgr())
+            return;
+        R& renderer = *rendererMgr();
+        renderer.damageMonitor(m);
+#endif
+    }
+
     // ---------------------------------------------------------------- logging
 
     namespace detail {
@@ -118,7 +274,7 @@ namespace hyprtail::compat {
 
         template <typename L = Log::CLogger>
         void logString(Hyprutils::CLI::eLogLevel level, const std::string& msg) {
-            L& logger = *Log::logger;
+            L& logger = *loggerMgr();
             if constexpr (logTakesLoc<L>)
                 logger.log(level, std::string_view{"hyprtail"}, std::string_view{msg});
             else
@@ -138,7 +294,7 @@ namespace hyprtail::compat {
     // otherwise. Plugin code must bind 0 again before deleting a buffer.
     template <typename GL = Render::GL::CHyprOpenGLImpl>
     void bindArrayBuffer(GLuint buffer) {
-        GL& gl = *Render::GL::g_pHyprOpenGL;
+        GL& gl = *glMgr();
         if constexpr (requires { gl.bindArrayBuffer(buffer); })
             gl.bindArrayBuffer(buffer);
         else
@@ -266,7 +422,7 @@ namespace hyprtail::compat {
     template <typename C, typename R = Render::IHyprRenderer>
     auto& renderData(C& ctx) {
         if constexpr (requires(R& r) { r.m_renderData; }) {
-            R& renderer = *g_pHyprRenderer;
+            R& renderer = *rendererMgr();
             return renderer.m_renderData;
         } else
             return ctx.m_data;
@@ -280,7 +436,7 @@ namespace hyprtail::compat {
         if constexpr (requires(C& c, UP<IPassElement>&& e) { R::addPassElement(c, std::move(e)); })
             R::addPassElement(ctx, std::move(element));
         else {
-            R& renderer = *g_pHyprRenderer;
+            R& renderer = *rendererMgr();
             renderer.m_renderPass.add(std::move(element));
         }
     }
@@ -292,7 +448,7 @@ namespace hyprtail::compat {
     template <typename R = Render::IHyprRenderer>
     void removePassElementsOfType(const std::string& type) {
         if constexpr (requires(R& r) { r.m_renderPass.removeAllOfType(type); }) {
-            R& renderer = *g_pHyprRenderer;
+            R& renderer = *rendererMgr();
             renderer.m_renderPass.removeAllOfType(type);
         }
     }
@@ -300,7 +456,7 @@ namespace hyprtail::compat {
     // Scissor through Hyprland's cached state; nullptr turns it off.
     template <typename C, typename GL = Render::GL::CHyprOpenGLImpl>
     void scissor(C& ctx, const pixman_box32* box, bool transform) {
-        GL& gl = *Render::GL::g_pHyprOpenGL;
+        GL& gl = *glMgr();
         if constexpr (requires { gl.scissor(ctx, box, transform); })
             gl.scissor(ctx, box, transform);
         else
@@ -309,7 +465,7 @@ namespace hyprtail::compat {
 
     template <typename C, typename R = Render::IHyprRenderer>
     Mat3x3 projectBoxToTarget(C& ctx, const CBox& box, eTransform transform) {
-        R& renderer = *g_pHyprRenderer;
+        R& renderer = *rendererMgr();
         if constexpr (requires { renderer.projectBoxToTarget(ctx, box, transform); })
             return renderer.projectBoxToTarget(ctx, box, transform);
         else
@@ -319,7 +475,7 @@ namespace hyprtail::compat {
     // The color converted to the render target's image description.
     template <typename C, typename R = Render::IHyprRenderer>
     CHyprColor convertedColor(C& ctx, const CHyprColor& color) {
-        R& renderer = *g_pHyprRenderer;
+        R& renderer = *rendererMgr();
         if constexpr (requires { renderer.getConvertedColor(ctx, color); })
             return renderer.getConvertedColor(ctx, color);
         else

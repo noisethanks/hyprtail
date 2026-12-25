@@ -12,7 +12,6 @@
 #include <unordered_set>
 #include <vector>
 
-#include <managers/eventLoop/EventLoopManager.hpp>
 #include <Compositor.hpp>
 #include <helpers/Color.hpp>
 #include <debug/log/Logger.hpp>
@@ -188,11 +187,12 @@ namespace hyprtail::diag {
         }
 
         void scheduleFlush() {
-            auto& st = state();
-            if (st.doLaterSeq || !g_pEventLoopManager)
+            auto& st   = state();
+            auto& loop = hyprtail::compat::eventLoopMgr();
+            if (st.doLaterSeq || !loop)
                 return;
 
-            st.doLaterSeq = g_pEventLoopManager->doLater([] { flushPending(); });
+            st.doLaterSeq = loop->doLater([] { flushPending(); });
         }
 
         std::string summarize(const std::vector<SBatched>& batch, const std::string& reason, const std::string& filePath) {
@@ -240,8 +240,8 @@ namespace hyprtail::diag {
             auto& st  = state();
             st.handle = handle;
 
-            if (g_pCompositor && g_pCompositor->m_wlEventLoop)
-                st.batchTimer = wl_event_loop_add_timer(g_pCompositor->m_wlEventLoop, &onBatchTimeout, nullptr);
+            if (auto& comp = hyprtail::compat::compositorMgr(); comp && comp->m_wlEventLoop)
+                st.batchTimer = wl_event_loop_add_timer(comp->m_wlEventLoop, &onBatchTimeout, nullptr);
 
             const auto path = resolveErrorFile();
             if (path.empty())
@@ -284,8 +284,8 @@ namespace hyprtail::diag {
     void shutdown() noexcept {
         try {
             auto& st = state();
-            if (st.doLaterSeq && g_pEventLoopManager)
-                g_pEventLoopManager->removeDoLater(*st.doLaterSeq);
+            if (st.doLaterSeq && hyprtail::compat::eventLoopMgr())
+                hyprtail::compat::eventLoopMgr()->removeDoLater(*st.doLaterSeq);
 
             st.doLaterSeq.reset();
             st.pending.clear();

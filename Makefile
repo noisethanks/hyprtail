@@ -42,8 +42,11 @@ OUTPUT := $(OUT)/$(PLUGIN_NAME).so
 #                 which must be at the pinned commit and built, or
 #                 from another built checkout given as HYPRLAND_DIR (above).
 
-# Pinned Hyprland commit. Tracks the host package: v0.56.2. Hyprland has no ABI
-# stability across commits, so advance the pin deliberately: rebuild
+# Pinned Hyprland commit: efb50993, tagged v0.56.2 (plugin API 0.1). It is not
+# the host package any more: Arch ships 0.57.2 (11cbc6c5, plugin API 0.2), and
+# the default build takes whatever pkg-config finds, so a host move only shows
+# up as the warning below. Hyprland has no ABI stability across commits, so
+# advance the pin deliberately: rebuild
 # external/Hyprland, run `make test-unit` and `make smoke`, then move every copy
 # of the pin together, in one PR: this variable, flake.nix's hyprland.url (then
 # `nix flake lock`), ARCH_SNAPSHOT and NIX_PIN in ci.yml, the pin row in smoke.yml,

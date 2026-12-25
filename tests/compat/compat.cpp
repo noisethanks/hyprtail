@@ -125,6 +125,28 @@ static_assert(takesCtx<Render::IHyprRenderer, hyprtail::compat::RenderCtx> == hy
 static_assert(scissorTakesCtx<Render::GL::CHyprOpenGLImpl, hyprtail::compat::RenderCtx> == hyprtail::compat::hasRenderContext,
               "CHyprOpenGLImpl::scissor takes a context exactly when there is a CRenderContext");
 
+// The most-Hz monitor comes from exactly one place: the monitor state tracker
+// (main) or the renderer's member (the pin and 0.57.2). mostHzMonitor() picks
+// whichever exists, so both or neither would be a silent choice.
+template <typename T>
+constexpr bool hasStateMostHz = requires(T& t) { t.mostHzMonitor(); };
+template <typename R>
+constexpr bool hasRendererMostHz = requires(R& r) { r.m_mostHzMonitor; };
+static_assert(hasStateMostHz<State::CMonitorStateTracker> != hasRendererMostHz<Render::IHyprRenderer>,
+              "the most-Hz monitor must come from exactly one of CMonitorStateTracker::mostHzMonitor() and IHyprRenderer::m_mostHzMonitor");
+
+// Whole-monitor damage: main's Monitor::Damage::monitor() and the pin's
+// IHyprRenderer::damageMonitor() are the same operation, so exactly one must
+// exist, and compat's HYPRTAIL_HAS_DAMAGE_NS must say which.
+template <typename R>
+constexpr bool hasRendererDamage = requires(R& r, PHLMONITOR m) { r.damageMonitor(m); };
+#ifdef HYPRTAIL_HAS_DAMAGE_NS
+static_assert(requires(PHLMONITOR m) { Monitor::Damage::monitor(m); }, "HYPRTAIL_HAS_DAMAGE_NS is set but Monitor::Damage::monitor(PHLMONITOR) is not callable");
+static_assert(!hasRendererDamage<Render::IHyprRenderer>, "both Monitor::Damage::monitor() and IHyprRenderer::damageMonitor() exist");
+#else
+static_assert(hasRendererDamage<Render::IHyprRenderer>, "neither Monitor::Damage::monitor() nor IHyprRenderer::damageMonitor() exists");
+#endif
+
 // A pass element built on compat's adapter base is complete (not abstract)
 // for the selected checkout.
 namespace {
@@ -169,8 +191,13 @@ namespace {
     hyprtail::compat::addPassElement(ctx, makeUnique<CStandInPassElement>());
     hyprtail::compat::removePassElementsOfType("CStandInPassElement");
     hyprtail::compat::scissor(ctx, nullptr, true);
-    [[maybe_unused]] const Mat3x3     proj  = hyprtail::compat::projectBoxToTarget(ctx, CBox{}, HYPRUTILS_TRANSFORM_NORMAL);
-    [[maybe_unused]] const CHyprColor color = hyprtail::compat::convertedColor(ctx, CHyprColor{});
+    // Frame scheduling and the hidden-cursor fallback (main.cpp's kickRender,
+    // pluginInit and cursorHidden()).
+    [[maybe_unused]] const PHLMONITOR most = hyprtail::compat::mostHzMonitor();
+    hyprtail::compat::damageMonitor(most);
+    [[maybe_unused]] const bool       hidden = hyprtail::compat::cursorHidden();
+    [[maybe_unused]] const Mat3x3     proj   = hyprtail::compat::projectBoxToTarget(ctx, CBox{}, HYPRUTILS_TRANSFORM_NORMAL);
+    [[maybe_unused]] const CHyprColor color  = hyprtail::compat::convertedColor(ctx, CHyprColor{});
     [[maybe_unused]] const auto listener = hyprtail::compat::listenRenderStage([](eRenderStage /*stage*/, const PHLMONITOR& /*monitor*/, hyprtail::compat::RenderCtx* /*ctx*/) {});
 
     const auto                  effect = hyprtail::compat::registerWindowEffect(handle, "x");
